@@ -44,6 +44,12 @@ DATABASES = {"default": {
 LANGUAGE_CODE = "ru"
 TIME_ZONE = "Europe/Moscow"
 USE_TZ = True
-STATIC_URL = "/static/"
+ADMIN_PATH = os.getenv("DJANGO_ADMIN_PATH", "admin").strip("/")
+STATIC_URL = f"/{ADMIN_PATH}/static/" if ADMIN_PATH != "admin" else "/static/"
+SESSION_COOKIE_PATH = CSRF_COOKIE_PATH = f"/{ADMIN_PATH}/"
+
+if os.getenv("DJANGO_BEHIND_HTTPS_PROXY") == "1":
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = True
 STATIC_ROOT = BASE_DIR / "staticfiles"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"

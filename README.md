@@ -60,13 +60,39 @@ docker compose -f compose.yaml -f compose.xray.yaml up -d
    PY
    ```
 
-4. Откройте `http://localhost:8002/admin/`. На удалённом сервере порт
-   админки привязан к loopback. Для доступа используйте SSH-туннель
-   `ssh -N -L 8002:127.0.0.1:8002 druk-backend`. Если `.env` уже содержит
-   `ADMIN_PORT=8000` или `ADMIN_PORT=8001`, замените его на `ADMIN_PORT=8002`.
+4. Локально откройте `http://localhost:8002/admin/`. На сервере настройте
+   [прямой доступ через HTTPS](#доступ-к-админке-через-https).
 5. В разделе «Участники» добавьте имена и Telegram-теги. Теги можно вводить с
    `@` или без него, регистр не важен. Попросите участников отправить
    `/start` в личном чате с ботом.
+
+## Доступ к админке через HTTPS
+
+На `druk-backend` добавьте маршрут в существующий HTTPS-блок Nginx для
+`91.107.127.150`, который обслуживает календарь. Добавьте в серверный `.env`
+проекта следующие параметры.
+
+```dotenv
+DJANGO_ADMIN_PATH=nominations-admin
+DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,91.107.127.150
+DJANGO_BEHIND_HTTPS_PROXY=1
+ADMIN_PORT=8002
+```
+
+Скопируйте содержимое [конфигурации маршрута](deploy/nominations-admin.nginx.conf)
+в существующий блок `server` с `listen 443 ssl`. Оставьте текущий маршрут
+календаря `location /` и его сертификат. Затем выполните из `ny_nominations`:
+
+```bash
+docker compose up -d --build admin
+nginx -t && systemctl reload nginx
+curl -fsS https://91.107.127.150/nominations-admin/login/ -o /dev/null
+```
+
+Откройте `https://91.107.127.150/nominations-admin/` в браузере.
+Nginx принимает HTTPS и передаёт запрос локальному Gunicorn на порт 8002.
+Настройка `DJANGO_BEHIND_HTTPS_PROXY=1` рассчитана на доверенный прокси,
+который сам устанавливает `X-Forwarded-Proto`.
 
 ## Номинации и голосование
 
