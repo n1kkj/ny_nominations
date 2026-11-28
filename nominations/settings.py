@@ -46,6 +46,8 @@ TIME_ZONE = "Europe/Moscow"
 USE_TZ = True
 ADMIN_PATH = os.getenv("DJANGO_ADMIN_PATH", "admin").strip("/")
 STATIC_URL = f"/{ADMIN_PATH}/static/" if ADMIN_PATH != "admin" else "/static/"
+SESSION_COOKIE_NAME = "ny_nominations_sessionid"
+CSRF_COOKIE_NAME = "ny_nominations_csrftoken"
 SESSION_COOKIE_PATH = CSRF_COOKIE_PATH = f"/{ADMIN_PATH}/"
 
 if os.getenv("DJANGO_BEHIND_HTTPS_PROXY") == "1":
