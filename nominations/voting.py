@@ -42,14 +42,26 @@ def launch_voting() -> bool:
                     )
 
             for recipient_id, entries in options.items():
-                ballot = Ballot.objects.create(recipient_id=recipient_id)
+                ballot, _ = Ballot.objects.get_or_create(recipient_id=recipient_id)
                 option_ids = [entry.pk for entry in entries]
                 nominations.filter(pk__in=option_ids).update(ballot=ballot)
                 voters = Participant.objects.exclude(pk=recipient_id).values_list("pk", flat=True)
                 Delivery.objects.bulk_create(
-                    Delivery(ballot=ballot, voter_id=voter_id, option_ids=option_ids)
-                    for voter_id in voters
+                    (
+                        Delivery(ballot=ballot, voter_id=voter_id, option_ids=option_ids)
+                        for voter_id in voters
+                    ),
+                    ignore_conflicts=True,
                 )
             return True
     except OperationalError as error:
         raise LaunchError("База данных временно занята. Повторите запуск.") from error
+
+
+def reset_voting() -> None:
+    try:
+        with transaction.atomic():
+            VotingLaunch.objects.filter(pk=1).delete()
+            Ballot.objects.all().delete()
+    except OperationalError as error:
+        raise LaunchError("База данных временно занята. Повторите сброс.") from error

@@ -103,7 +103,9 @@ class BotFlowTests(TestCase):
 
         self.vote(12, carol_first.poll_id, 0)
         self.assertEqual(Vote.objects.count(), 0)
-        answer = self.vote(13, carol_first.poll_id, 1)
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            answer = self.vote(13, carol_first.poll_id, 1)
+        self.assertEqual(callbacks, [])
         self.bot.handle_update(answer)
         self.vote(13, carol_first.poll_id, 0)
         self.bot.send_pending_polls()
@@ -112,6 +114,16 @@ class BotFlowTests(TestCase):
         self.assertIn("Борис", self.polls[-1]["question"])
         self.assertEqual(self.polls[-1]["options"], [{"text": "За доброту"}])
         self.assertEqual(Vote.objects.get().nomination.text, "За юмор")
+
+        carol_last = Delivery.objects.get(voter=self.carol, ballot__recipient=self.bob)
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            last_answer = self.vote(13, carol_last.poll_id, 0)
+            self.bot.handle_update(last_answer)
+            self.vote(13, carol_last.poll_id, 0)
+        self.assertEqual(len(callbacks), 1)
+        self.telegram.call.assert_called_with(
+            "sendMessage", chat_id=13, text="Вы проголосовали за всех участников. Спасибо!",
+        )
 
         page = self.client.get(reverse("admin:nominations_ballot_change", args=[carol_first.ballot_id]))
         inline = page.context["inline_admin_formsets"][0]
@@ -123,6 +135,47 @@ class BotFlowTests(TestCase):
         self.bot.send_pending_polls()
         self.assertEqual(len(self.polls), 5)
         self.assertEqual(self.polls[-1]["chat_id"], 14)
+
+    @patch("nominations.bot.sleep")
+    def test_superuser_can_reset_and_launch_new_vote(self, sleep_mock: Mock) -> None:
+        self.message(11, "alice", "/start")
+        self.message(11, "alice", "За доброту")
+        nomination = Nomination.objects.get()
+        launch = reverse("admin:nominations_ballot_launch")
+        reset = reverse("admin:nominations_ballot_reset")
+        listing = reverse("admin:nominations_ballot_changelist")
+        self.client.post(launch)
+        self.bot.send_pending_polls()
+        old_poll = Delivery.objects.get(voter=self.alice).poll_id
+        self.vote(11, old_poll, 0)
+        self.assertEqual(Vote.objects.count(), 1)
+
+        self.assertContains(self.client.get(listing), "Сбросить голосование")
+        self.assertContains(self.client.get(reset), "Подтвердить сброс")
+        self.assertEqual(Vote.objects.count(), 1)
+        self.assertRedirects(self.client.post(reset), listing)
+        self.assertFalse(Vote.objects.exists())
+        self.assertFalse(Delivery.objects.exists())
+        self.assertFalse(Ballot.objects.exists())
+        nomination.refresh_from_db()
+        self.assertIsNone(nomination.ballot_id)
+        self.assertEqual(Participant.objects.count(), 4)
+
+        self.client.post(launch)
+        self.bot.send_pending_polls()
+        new_poll = Delivery.objects.get(voter=self.alice).poll_id
+        self.assertNotEqual(new_poll, old_poll)
+        self.vote(11, old_poll, 0)
+        self.assertFalse(Vote.objects.exists())
+        self.vote(11, new_poll, 0)
+        self.assertEqual(Vote.objects.get().nomination, nomination)
+
+        delete = reverse("admin:nominations_nomination_delete", args=[nomination.pk])
+        self.assertRedirects(self.client.post(delete, {"post": "yes"}), reverse(
+            "admin:nominations_nomination_changelist",
+        ))
+        self.assertFalse(Nomination.objects.exists())
+        self.assertFalse(Vote.objects.exists())
 
     def click(self, chat_id: int, data: str) -> dict:
         return self.update(callback_query={
@@ -140,9 +193,13 @@ class BotFlowTests(TestCase):
 
         self.message(11, "alice", "/edit")
         buttons = self.telegram.call.call_args.kwargs["reply_markup"]["inline_keyboard"]
-        self.assertCountEqual(
-            [row[0]["callback_data"] for row in buttons],
-            [f"edit-recipient:{person.pk}" for person in (self.bob, self.carol, self.dan)],
+        self.assertEqual(
+            {row[0]["callback_data"]: row[0]["text"] for row in buttons},
+            {
+                f"edit-recipient:{self.bob.pk}": f"{self.bob} ✅",
+                f"edit-recipient:{self.carol.pk}": f"{self.carol} ❌",
+                f"edit-recipient:{self.dan.pk}": f"{self.dan} ❌",
+            },
         )
         self.message(11, "alice", "Случайное сообщение")
         self.assertIn("/edit", self.telegram.call.call_args.kwargs["text"])

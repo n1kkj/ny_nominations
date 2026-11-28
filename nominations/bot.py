@@ -85,8 +85,10 @@ class Bot:
         if command == "/edit":
             self.set_nomination_state(participant)
             recipients = Participant.objects.exclude(pk=participant.pk).order_by("name", "pk")
+            nominated = set(participant.written.exclude(text="").values_list("recipient_id", flat=True))
             buttons = [[{
-                "text": str(recipient), "callback_data": f"edit-recipient:{recipient.pk}",
+                "text": f"{recipient} {'✅' if recipient.pk in nominated else '❌'}",
+                "callback_data": f"edit-recipient:{recipient.pk}",
             }] for recipient in recipients]
             if not buttons:
                 return "Других участников пока нет.", None
@@ -202,12 +204,21 @@ class Bot:
         ).first()
         if delivery is None or not 0 <= chosen[0] < len(delivery.option_ids):
             return
-        Vote.objects.create(delivery=delivery, nomination_id=delivery.option_ids[chosen[0]])
+        nomination_id = delivery.option_ids[chosen[0]]
+        if Nomination.objects.filter(pk=nomination_id, ballot_id=delivery.ballot_id).exists():
+            Vote.objects.update_or_create(delivery=delivery, defaults={"nomination_id": nomination_id})
         delivery.status = Delivery.Status.ANSWERED
         delivery.save(update_fields=["status"])
+        if not Delivery.objects.filter(voter_id=delivery.voter_id).exclude(
+            status=Delivery.Status.ANSWERED,
+        ).exists():
+            chat_id = answer["user"]["id"]
+            transaction.on_commit(lambda: self.notify(
+                "sendMessage", chat_id=chat_id, text="Вы проголосовали за всех участников. Спасибо!",
+            ))
 
     def send_pending_polls(self) -> None:
-        if monotonic() < self.retry_at:
+        if monotonic() < self.retry_at or not VotingLaunch.objects.filter(pk=1).exists():
             return
 
         earlier = Delivery.objects.filter(
@@ -222,9 +233,15 @@ class Bot:
             sleep(0.05)
 
     def send_poll(self, delivery: Delivery) -> bool:
-        options = Nomination.objects.in_bulk(delivery.option_ids)
+        options = Nomination.objects.filter(ballot_id=delivery.ballot_id).in_bulk(delivery.option_ids)
+        option_ids = [pk for pk in delivery.option_ids if pk in options]
+        if not option_ids:
+            Delivery.objects.filter(pk=delivery.pk, status=Delivery.Status.QUEUED).update(
+                status=Delivery.Status.ANSWERED,
+            )
+            return True
         if not Delivery.objects.filter(pk=delivery.pk, status=Delivery.Status.QUEUED).update(
-            status=Delivery.Status.SENDING,
+            status=Delivery.Status.SENDING, option_ids=option_ids,
         ):
             return True
         try:
@@ -232,7 +249,7 @@ class Bot:
                 "sendPoll",
                 chat_id=delivery.voter.chat_id,
                 question=f"Выберите номинацию для {delivery.ballot.recipient}",
-                options=[{"text": options[pk].text} for pk in delivery.option_ids],
+                options=[{"text": options[pk].text} for pk in option_ids],
                 is_anonymous=False,
                 allows_multiple_answers=False,
                 allows_revoting=False,

@@ -1,0 +1,10 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<p>Все текущие голосования, очереди опросов и поданные голоса будут удалены.
+    Участники и номинации сохранятся. Ответы на старые опросы больше не учитываются.</p>
+<form method="post">
+    {% csrf_token %}
+    <button type="submit">Подтвердить сброс</button>
+    <a href="{% url 'admin:nominations_ballot_changelist' %}">Отмена</a>
+</form>
+{% endblock %}

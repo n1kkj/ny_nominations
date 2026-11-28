@@ -7,7 +7,7 @@ class Participant(models.Model):
     telegram_tag = models.CharField("Telegram-тег", max_length=33, unique=True, validators=[
         RegexValidator(r"^@?[A-Za-z0-9_]{1,32}\Z", "Введите Telegram-тег."),
     ])
-    chat_id = models.BigIntegerField("ID личного чата", null=True, unique=True)
+    chat_id = models.BigIntegerField("ID личного чата", null=True, blank=True, unique=True)
     collecting = models.BooleanField(default=False, editable=False)
     editing_recipient = models.ForeignKey(
         "self", on_delete=models.SET_NULL, null=True, related_name="+", editable=False,
@@ -32,7 +32,7 @@ class Participant(models.Model):
 
 
 class Ballot(models.Model):
-    recipient = models.OneToOneField(Participant, on_delete=models.PROTECT, verbose_name="участник")
+    recipient = models.OneToOneField(Participant, on_delete=models.CASCADE, verbose_name="участник")
 
     class Meta:
         verbose_name = "голосование"
@@ -43,10 +43,10 @@ class Ballot(models.Model):
 
 
 class Nomination(models.Model):
-    author = models.ForeignKey(Participant, on_delete=models.PROTECT, related_name="written")
-    recipient = models.ForeignKey(Participant, on_delete=models.PROTECT, related_name="received")
+    author = models.ForeignKey(Participant, on_delete=models.CASCADE, related_name="written")
+    recipient = models.ForeignKey(Participant, on_delete=models.CASCADE, related_name="received")
     text = models.TextField("текст")
-    ballot = models.ForeignKey(Ballot, on_delete=models.PROTECT, related_name="nominations", null=True)
+    ballot = models.ForeignKey(Ballot, on_delete=models.SET_NULL, related_name="nominations", null=True, blank=True)
 
     class Meta:
         verbose_name = "номинация"
@@ -78,11 +78,11 @@ class Delivery(models.Model):
         REJECTED = "rejected", "Telegram отклонил отправку"
         ANSWERED = "answered", "Получен голос"
 
-    ballot = models.ForeignKey(Ballot, on_delete=models.PROTECT)
-    voter = models.ForeignKey(Participant, on_delete=models.PROTECT)
+    ballot = models.ForeignKey(Ballot, on_delete=models.CASCADE)
+    voter = models.ForeignKey(Participant, on_delete=models.CASCADE)
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.QUEUED)
-    poll_id = models.CharField(max_length=255, unique=True, null=True)
-    option_ids = models.JSONField(default=list)
+    poll_id = models.CharField(max_length=255, unique=True, null=True, blank=True)
+    option_ids = models.JSONField(default=list, blank=True)
 
     class Meta:
         verbose_name = "доставка"
@@ -93,8 +93,12 @@ class Delivery(models.Model):
 
 
 class Vote(models.Model):
-    delivery = models.OneToOneField(Delivery, on_delete=models.PROTECT)
-    nomination = models.ForeignKey(Nomination, on_delete=models.PROTECT, related_name="votes")
+    delivery = models.OneToOneField(Delivery, on_delete=models.CASCADE)
+    nomination = models.ForeignKey(Nomination, on_delete=models.CASCADE, related_name="votes")
+
+    class Meta:
+        verbose_name = "голос"
+        verbose_name_plural = "голоса"
 
 
 class ProcessedUpdate(models.Model):

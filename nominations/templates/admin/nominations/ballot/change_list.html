@@ -8,5 +8,8 @@
             </form>
         </li>
     {% endif %}
+    {% if can_reset_voting %}
+        <li><a href="{% url 'admin:nominations_ballot_reset' %}">Сбросить голосование</a></li>
+    {% endif %}
     {{ block.super }}
 {% endblock %}
