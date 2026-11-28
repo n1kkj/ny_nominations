@@ -4,3 +4,5 @@
 /staticfiles/
 __pycache__/
 *.py[cod]
+.idea
+./.idea
