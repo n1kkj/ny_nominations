@@ -40,11 +40,11 @@ class Bot:
 
             chat_id = chat["id"]
             text = message.get("text", "").strip() if not callback else ""
-            start = text.split(maxsplit=1)[0].split("@")[0] == "/start" if text else False
+            command = text.split(maxsplit=1)[0].split("@")[0] if text.startswith("/") else ""
             user = callback["from"] if callback else message["from"]
             if user["id"] != chat_id:
                 return
-            if start:
+            if command == "/start":
                 participant = Participant.objects.filter(
                     telegram_tag=user.get("username", "").lower(),
                 ).first()
@@ -63,7 +63,7 @@ class Bot:
             else:
                 participant = Participant.objects.filter(chat_id=chat_id).first()
 
-            response, keyboard = self.nomination_response(participant, start, text, callback)
+            response, keyboard = self.nomination_response(participant, command, text, callback)
 
         if callback:
             self.notify("answerCallbackQuery", callback_query_id=callback["id"])
@@ -74,37 +74,92 @@ class Bot:
             self.notify("sendMessage", **payload)
 
     def nomination_response(
-        self, participant: Participant | None, start: bool, text: str, callback: dict | None,
+        self, participant: Participant | None, command: str, text: str, callback: dict | None,
     ) -> tuple:
         if participant is None:
-            return "Ваш Telegram-тег не найден. Обратитесь к администратору.", None
+            return "Отправьте /start. Если бот не найдёт ваш Telegram-тег, обратитесь к администратору.", None
         if VotingLaunch.objects.filter(pk=1).exists():
-            return ("Голосование уже началось." if start else ""), None
+            return "Голосование уже началось. Добавление и редактирование номинаций закрыто.", None
 
+        data = (callback.get("data") or "") if callback else ""
+        if command == "/edit":
+            self.set_nomination_state(participant)
+            entries = participant.written.select_related("recipient").order_by("recipient__name", "pk")
+            buttons = [[{
+                "text": str(entry.recipient), "callback_data": f"edit:{entry.pk}",
+            }] for entry in entries]
+            if not buttons:
+                return "У вас пока нет номинаций. Отправьте /start, чтобы предложить номинацию.", None
+            return "Выберите, чью номинацию вы хотите изменить.", {"inline_keyboard": buttons}
+
+        if data.startswith("edit:"):
+            entry_id = data.removeprefix("edit:")
+            if not entry_id.isascii() or not entry_id.isdecimal() or len(entry_id) > 18:
+                return "", None
+            entry = participant.written.select_related("recipient").filter(pk=int(entry_id)).first()
+            if entry is None:
+                return "Эта номинация недоступна. Отправьте /edit, чтобы открыть список.", None
+            self.set_nomination_state(participant, editing=entry)
+            return (
+                f"Ваша номинация для {entry.recipient}:\n{entry.text}\n\n"
+                "Напишите новый текст или нажмите «Оставить как есть».",
+                {"inline_keyboard": [[{
+                    "text": "Оставить как есть", "callback_data": f"keep:{entry.pk}",
+                }]]},
+            )
+
+        if data.startswith("keep:"):
+            if participant.editing_nomination_id and data == f"keep:{participant.editing_nomination_id}":
+                self.set_nomination_state(participant)
+                return "Номинация оставлена как есть.", None
+            return "", None
+
+        if command == "/start":
+            self.set_nomination_state(participant, collecting=True)
+        elif command or not (participant.collecting or participant.editing_nomination_id):
+            if text:
+                return (
+                    "Отправьте /start, чтобы предложить номинации другим участникам, "
+                    "или /edit, чтобы изменить уже отправленную номинацию.",
+                    None,
+                )
+            return "", None
+        elif not callback:
+            if not text:
+                return "", None
+            if option_length(text) > MAX_OPTION_LENGTH or "\n" in text or "\r" in text:
+                return "Напишите номинацию в одну строку длиной до 100 символов.", None
+            if participant.editing_nomination_id:
+                participant.written.filter(pk=participant.editing_nomination_id).update(text=text)
+                self.set_nomination_state(participant)
+                return "Номинация обновлена.", None
+
+        if not participant.collecting:
+            return "", None
         remaining = Participant.objects.exclude(pk=participant.pk).exclude(
             pk__in=participant.written.values("recipient_id"),
         ).exclude(pk__in=participant.skips.values("recipient_id")).order_by("pk")
         recipient = remaining.first()
-        if recipient is None:
-            return "Вы просмотрели всех участников.", None
+        if recipient and command != "/start":
+            if callback:
+                if data != f"skip:{recipient.pk}":
+                    return "", None
+                Skip.objects.create(author=participant, recipient=recipient)
+            else:
+                Nomination.objects.create(author=participant, recipient=recipient, text=text)
+            recipient = remaining.first()
 
-        if callback:
-            if callback.get("data") != f"skip:{recipient.pk}":
-                return "", None
-            Skip.objects.create(author=participant, recipient=recipient)
-        elif not start:
-            if not text or text.startswith("/"):
-                return "", None
-            if option_length(text) > MAX_OPTION_LENGTH or "\n" in text or "\r" in text:
-                return "Напишите номинацию в одну строку длиной до 100 символов.", None
-            Nomination.objects.create(author=participant, recipient=recipient, text=text)
-        else:
-            return self.prompt(recipient)
-
-        recipient = remaining.first()
         if recipient is None:
-            return "Вы просмотрели всех участников.", None
+            self.set_nomination_state(participant)
+            return "Вы просмотрели всех участников. Чтобы изменить номинацию, отправьте /edit.", None
         return self.prompt(recipient)
+
+    def set_nomination_state(
+        self, participant: Participant, collecting: bool = False, editing: Nomination | None = None,
+    ) -> None:
+        participant.collecting = collecting
+        participant.editing_nomination = editing
+        participant.save(update_fields=["collecting", "editing_nomination"])
 
     def prompt(self, recipient: Participant) -> tuple:
         return (

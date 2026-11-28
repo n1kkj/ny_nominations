@@ -8,6 +8,10 @@ class Participant(models.Model):
         RegexValidator(r"^@?[A-Za-z0-9_]{1,32}\Z", "Введите Telegram-тег."),
     ])
     chat_id = models.BigIntegerField("ID личного чата", null=True, unique=True)
+    collecting = models.BooleanField(default=False, editable=False)
+    editing_nomination = models.ForeignKey(
+        "Nomination", on_delete=models.SET_NULL, null=True, related_name="+", editable=False,
+    )
 
     class Meta:
         verbose_name = "участник"

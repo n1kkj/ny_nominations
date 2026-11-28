@@ -124,6 +124,58 @@ class BotFlowTests(TestCase):
         self.assertEqual(len(self.polls), 5)
         self.assertEqual(self.polls[-1]["chat_id"], 14)
 
+    def click(self, chat_id: int, data: str) -> dict:
+        return self.update(callback_query={
+            "id": str(self.update_id + 1),
+            "from": {"id": chat_id},
+            "message": {"chat": {"type": "private", "id": chat_id}},
+            "data": data,
+        })
+
+    def test_edit_nomination(self) -> None:
+        self.message(11, "alice", "/start")
+        self.message(11, "alice", "За доброту")
+        entry = Nomination.objects.get(author=self.alice)
+        other = Nomination.objects.create(author=self.bob, recipient=self.alice, text="За помощь")
+
+        self.message(11, "alice", "/edit")
+        buttons = self.telegram.call.call_args.kwargs["reply_markup"]["inline_keyboard"]
+        self.assertEqual(buttons, [[{"text": "Борис (@bob)", "callback_data": f"edit:{entry.pk}"}]])
+        self.message(11, "alice", "Случайное сообщение")
+        self.assertIn("/edit", self.telegram.call.call_args.kwargs["text"])
+        self.click(11, f"edit:{other.pk}")
+        self.assertNotIn(other.text, self.telegram.call.call_args.kwargs["text"])
+
+        self.click(11, f"edit:{entry.pk}")
+        self.assertIn(entry.text, self.telegram.call.call_args.kwargs["text"])
+        self.click(11, f"keep:{entry.pk}")
+        self.message(11, "alice", "Текст после отмены")
+        entry.refresh_from_db()
+        self.assertEqual(entry.text, "За доброту")
+
+        self.message(11, "alice", "/edit")
+        self.click(11, f"edit:{entry.pk}")
+        self.message(11, "alice", "я" * 101)
+        entry.refresh_from_db()
+        self.assertEqual(entry.text, "За доброту")
+        update = self.message(11, "alice", "За поддержку")
+        self.bot.handle_update(update)
+        entry.refresh_from_db()
+        self.assertEqual(entry.text, "За поддержку")
+        self.assertEqual(Nomination.objects.count(), 2)
+
+        self.message(11, "alice", "/start")
+        self.assertIn("Вера", self.telegram.call.call_args.kwargs["text"])
+        self.message(11, "alice", "/edit")
+        self.click(11, f"edit:{entry.pk}")
+        self.client.post(reverse("admin:nominations_ballot_launch"))
+        self.message(11, "alice", "Текст после запуска")
+        self.assertIn("редактирование номинаций закрыто", self.telegram.call.call_args.kwargs["text"])
+        self.click(11, f"edit:{entry.pk}")
+        self.message(11, "alice", "/edit")
+        entry.refresh_from_db()
+        self.assertEqual(entry.text, "За поддержку")
+
     @patch("nominations.bot.sleep")
     def test_ambiguous_delivery_is_not_retried(self, sleep_mock: Mock) -> None:
         self.message(11, "alice", "/start")
