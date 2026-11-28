@@ -140,7 +140,10 @@ class BotFlowTests(TestCase):
 
         self.message(11, "alice", "/edit")
         buttons = self.telegram.call.call_args.kwargs["reply_markup"]["inline_keyboard"]
-        self.assertEqual(buttons, [[{"text": "Борис (@bob)", "callback_data": f"edit:{entry.pk}"}]])
+        self.assertCountEqual(
+            [row[0]["callback_data"] for row in buttons],
+            [f"edit-recipient:{person.pk}" for person in (self.bob, self.carol, self.dan)],
+        )
         self.message(11, "alice", "Случайное сообщение")
         self.assertIn("/edit", self.telegram.call.call_args.kwargs["text"])
         self.click(11, f"edit:{other.pk}")
@@ -175,6 +178,29 @@ class BotFlowTests(TestCase):
         self.message(11, "alice", "/edit")
         entry.refresh_from_db()
         self.assertEqual(entry.text, "За поддержку")
+
+    def test_add_skipped_nomination_from_edit(self) -> None:
+        self.message(11, "alice", "/start")
+        self.click(11, f"skip:{self.bob.pk}")
+        self.message(11, "alice", "/edit")
+
+        self.click(11, f"edit-recipient:{self.alice.pk}")
+        self.assertIn("недоступен", self.telegram.call.call_args.kwargs["text"])
+        self.click(11, f"edit-recipient:{self.bob.pk}")
+        self.assertIn("ещё нет номинации", self.telegram.call.call_args.kwargs["text"])
+        self.click(11, f"cancel-edit:{self.bob.pk}")
+        self.assertTrue(Skip.objects.filter(author=self.alice, recipient=self.bob).exists())
+
+        self.click(11, f"edit-recipient:{self.bob.pk}")
+        update = self.message(11, "alice", "За отзывчивость")
+        self.bot.handle_update(update)
+        self.assertEqual(Nomination.objects.get(author=self.alice, recipient=self.bob).text, "За отзывчивость")
+        self.assertFalse(Skip.objects.filter(author=self.alice, recipient=self.bob).exists())
+
+        self.click(11, f"edit-recipient:{self.carol.pk}")
+        launch_voting()
+        self.message(11, "alice", "После запуска")
+        self.assertFalse(Nomination.objects.filter(recipient=self.carol).exists())
 
     @patch("nominations.bot.sleep")
     def test_ambiguous_delivery_is_not_retried(self, sleep_mock: Mock) -> None:

@@ -9,8 +9,8 @@ class Participant(models.Model):
     ])
     chat_id = models.BigIntegerField("ID личного чата", null=True, unique=True)
     collecting = models.BooleanField(default=False, editable=False)
-    editing_nomination = models.ForeignKey(
-        "Nomination", on_delete=models.SET_NULL, null=True, related_name="+", editable=False,
+    editing_recipient = models.ForeignKey(
+        "self", on_delete=models.SET_NULL, null=True, related_name="+", editable=False,
     )
 
     class Meta:

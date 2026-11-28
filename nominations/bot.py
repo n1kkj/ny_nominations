@@ -84,43 +84,64 @@ class Bot:
         data = (callback.get("data") or "") if callback else ""
         if command == "/edit":
             self.set_nomination_state(participant)
-            entries = participant.written.select_related("recipient").order_by("recipient__name", "pk")
+            recipients = Participant.objects.exclude(pk=participant.pk).order_by("name", "pk")
             buttons = [[{
-                "text": str(entry.recipient), "callback_data": f"edit:{entry.pk}",
-            }] for entry in entries]
+                "text": str(recipient), "callback_data": f"edit-recipient:{recipient.pk}",
+            }] for recipient in recipients]
             if not buttons:
-                return "У вас пока нет номинаций. Отправьте /start, чтобы предложить номинацию.", None
-            return "Выберите, чью номинацию вы хотите изменить.", {"inline_keyboard": buttons}
+                return "Других участников пока нет.", None
+            return "Выберите участника, чтобы добавить или изменить номинацию.", {"inline_keyboard": buttons}
 
-        if data.startswith("edit:"):
-            entry_id = data.removeprefix("edit:")
-            if not entry_id.isascii() or not entry_id.isdecimal() or len(entry_id) > 18:
+        if data.startswith(("edit-recipient:", "edit:")):
+            action, _, raw_id = data.partition(":")
+            if not raw_id.isascii() or not raw_id.isdecimal() or len(raw_id) > 19:
                 return "", None
-            entry = participant.written.select_related("recipient").filter(pk=int(entry_id)).first()
+            selected_id = int(raw_id)
+            if action == "edit":
+                selected_id = participant.written.filter(pk=selected_id).values_list(
+                    "recipient_id", flat=True,
+                ).first()
+            recipient = Participant.objects.exclude(pk=participant.pk).filter(pk=selected_id).first()
+            if recipient is None:
+                return "Этот участник недоступен. Отправьте /edit, чтобы открыть список.", None
+
+            entry = participant.written.filter(recipient=recipient).first()
+            self.set_nomination_state(participant, editing=recipient)
             if entry is None:
-                return "Эта номинация недоступна. Отправьте /edit, чтобы открыть список.", None
-            self.set_nomination_state(participant, editing=entry)
+                return (
+                    f"Для {recipient} у вас ещё нет номинации. Напишите её или нажмите «Отмена».",
+                    {"inline_keyboard": [[{
+                        "text": "Отмена", "callback_data": f"cancel-edit:{recipient.pk}",
+                    }]]},
+                )
             return (
-                f"Ваша номинация для {entry.recipient}:\n{entry.text}\n\n"
+                f"Ваша номинация для {recipient}:\n{entry.text}\n\n"
                 "Напишите новый текст или нажмите «Оставить как есть».",
                 {"inline_keyboard": [[{
                     "text": "Оставить как есть", "callback_data": f"keep:{entry.pk}",
                 }]]},
             )
 
-        if data.startswith("keep:"):
-            if participant.editing_nomination_id and data == f"keep:{participant.editing_nomination_id}":
+        if data.startswith(("keep:", "cancel-edit:")):
+            recipient_id = participant.editing_recipient_id
+            if recipient_id is None:
+                return "", None
+            if data == f"cancel-edit:{recipient_id}":
+                self.set_nomination_state(participant)
+                return "Добавление номинации отменено.", None
+            entry = participant.written.filter(recipient_id=recipient_id).first()
+            if entry and data == f"keep:{entry.pk}":
                 self.set_nomination_state(participant)
                 return "Номинация оставлена как есть.", None
             return "", None
 
         if command == "/start":
             self.set_nomination_state(participant, collecting=True)
-        elif command or not (participant.collecting or participant.editing_nomination_id):
+        elif command or not (participant.collecting or participant.editing_recipient_id):
             if text:
                 return (
                     "Отправьте /start, чтобы предложить номинации другим участникам, "
-                    "или /edit, чтобы изменить уже отправленную номинацию.",
+                    "или /edit, чтобы выбрать участника и добавить или изменить номинацию.",
                     None,
                 )
             return "", None
@@ -129,10 +150,14 @@ class Bot:
                 return "", None
             if option_length(text) > MAX_OPTION_LENGTH or "\n" in text or "\r" in text:
                 return "Напишите номинацию в одну строку длиной до 100 символов.", None
-            if participant.editing_nomination_id:
-                participant.written.filter(pk=participant.editing_nomination_id).update(text=text)
+            if participant.editing_recipient_id:
+                recipient_id = participant.editing_recipient_id
+                _, created = participant.written.update_or_create(
+                    recipient_id=recipient_id, defaults={"text": text},
+                )
+                participant.skips.filter(recipient_id=recipient_id).delete()
                 self.set_nomination_state(participant)
-                return "Номинация обновлена.", None
+                return ("Номинация добавлена." if created else "Номинация обновлена."), None
 
         if not participant.collecting:
             return "", None
@@ -151,15 +176,15 @@ class Bot:
 
         if recipient is None:
             self.set_nomination_state(participant)
-            return "Вы просмотрели всех участников. Чтобы изменить номинацию, отправьте /edit.", None
+            return "Вы просмотрели всех участников. Чтобы добавить или изменить номинацию, отправьте /edit.", None
         return self.prompt(recipient)
 
     def set_nomination_state(
-        self, participant: Participant, collecting: bool = False, editing: Nomination | None = None,
+        self, participant: Participant, collecting: bool = False, editing: Participant | None = None,
     ) -> None:
         participant.collecting = collecting
-        participant.editing_nomination = editing
-        participant.save(update_fields=["collecting", "editing_nomination"])
+        participant.editing_recipient = editing
+        participant.save(update_fields=["collecting", "editing_recipient"])
 
     def prompt(self, recipient: Participant) -> tuple:
         return (
