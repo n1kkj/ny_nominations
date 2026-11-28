@@ -100,6 +100,7 @@ class BotFlowTests(TestCase):
         )
         self.assertTrue(all(not poll["is_anonymous"] for poll in self.polls))
         self.assertTrue(all(not poll["allows_multiple_answers"] for poll in self.polls))
+        self.assertTrue(all(poll["allows_revoting"] for poll in self.polls))
         self.assertFalse(any(poll["chat_id"] is None for poll in self.polls))
         self.assertFalse(Delivery.objects.filter(voter=self.alice, ballot__recipient=self.alice).exists())
 
@@ -110,12 +111,13 @@ class BotFlowTests(TestCase):
         self.assertEqual(callbacks, [])
         self.bot.handle_update(answer)
         self.vote(13, carol_first.poll_id, 0)
+        self.bot.handle_update(answer)
         self.bot.send_pending_polls()
         self.assertEqual(len(self.polls), 4)
         self.assertEqual(self.polls[-1]["chat_id"], 13)
         self.assertIn("Борис", self.polls[-1]["question"])
         self.assertEqual(self.polls[-1]["options"], [{"text": "За доброту"}])
-        self.assertEqual(Vote.objects.get().nomination.text, "За юмор")
+        self.assertEqual(Vote.objects.get().nomination.text, "За помощь")
 
         carol_last = Delivery.objects.get(voter=self.carol, ballot__recipient=self.bob)
         with self.captureOnCommitCallbacks(execute=True) as callbacks:
@@ -126,6 +128,16 @@ class BotFlowTests(TestCase):
         self.telegram.call.assert_called_with(
             "sendMessage", chat_id=13, text="Вы проголосовали за всех участников. Спасибо!",
         )
+
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            self.update(poll_answer={
+                "poll_id": carol_first.poll_id, "user": {"id": 13}, "option_ids": [],
+            })
+            self.assertFalse(Vote.objects.filter(delivery=carol_first).exists())
+            self.vote(13, carol_first.poll_id, 1)
+        self.assertEqual(callbacks, [])
+        self.bot.send_pending_polls()
+        self.assertEqual(len(self.polls), 4)
 
         page = self.client.get(reverse("admin:nominations_ballot_change", args=[carol_first.ballot_id]))
         inline = page.context["inline_admin_formsets"][0]

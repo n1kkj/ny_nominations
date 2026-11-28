@@ -163,17 +163,26 @@ class Bot:
 
     def record_vote(self, answer: dict) -> None:
         chosen = answer.get("option_ids", [])
-        if len(chosen) != 1 or not answer.get("user"):
+        if len(chosen) > 1 or not answer.get("user"):
             return
         delivery = Delivery.objects.filter(
             poll_id=answer["poll_id"], voter__chat_id=answer["user"]["id"],
-            status=Delivery.Status.SENT,
+            status__in=(Delivery.Status.SENT, Delivery.Status.ANSWERED),
         ).first()
-        if delivery is None or not 0 <= chosen[0] < len(delivery.option_ids):
+        if delivery is None:
+            return
+        if not chosen:
+            Vote.objects.filter(delivery=delivery).delete()
+            return
+        if not 0 <= chosen[0] < len(delivery.option_ids):
             return
         nomination_id = delivery.option_ids[chosen[0]]
         if Nomination.objects.filter(pk=nomination_id, ballot_id=delivery.ballot_id).exists():
             Vote.objects.update_or_create(delivery=delivery, defaults={"nomination_id": nomination_id})
+        else:
+            Vote.objects.filter(delivery=delivery).delete()
+        if delivery.status == Delivery.Status.ANSWERED:
+            return
         delivery.status = Delivery.Status.ANSWERED
         delivery.save(update_fields=["status"])
         if not Delivery.objects.filter(voter_id=delivery.voter_id).exclude(
@@ -219,7 +228,7 @@ class Bot:
                 options=[{"text": options[pk].text} for pk in option_ids],
                 is_anonymous=False,
                 allows_multiple_answers=False,
-                allows_revoting=False,
+                allows_revoting=True,
             )
         except TelegramError as error:
             if error.code == 429:
