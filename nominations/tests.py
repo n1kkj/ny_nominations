@@ -52,31 +52,33 @@ class BotFlowTests(TestCase):
     @patch("nominations.bot.sleep")
     def test_nomination_and_voting_flow(self, sleep_mock: Mock) -> None:
         self.message(11, "ALICE", "/start")
-        self.assertIn("Борис (@bob)", self.telegram.call.call_args.kwargs["text"])
+        buttons = self.telegram.call.call_args.kwargs["reply_markup"]["inline_keyboard"]
+        self.assertCountEqual(
+            [row[0]["callback_data"] for row in buttons],
+            [f"edit-recipient:{person.pk}" for person in (self.bob, self.carol, self.dan)],
+        )
         self.alice.refresh_from_db()
         self.assertEqual(self.alice.chat_id, 11)
 
+        self.message(11, "alice", "Текст без выбора участника")
+        self.assertIn("/start", self.telegram.call.call_args.kwargs["text"])
+        self.click(11, f"edit-recipient:{self.bob.pk}")
         self.message(11, "alice", "⭐" * 101)
         self.assertEqual(Nomination.objects.count(), 0)
         nomination_update = self.message(11, "alice", "За доброту")
         self.bot.handle_update(nomination_update)
-        self.assertIn("Вера (@carol)", self.telegram.call.call_args.kwargs["text"])
-        skip = self.update(callback_query={
-            "id": "skip", "from": {"id": 11},
-            "message": {"chat": {"type": "private", "id": 11}},
-            "data": f"skip:{self.carol.pk}",
-        })
-        self.bot.handle_update(skip)
-        self.assertIn("Даниил (@dan)", self.telegram.call.call_args.kwargs["text"])
-        self.assertEqual(Skip.objects.get().recipient, self.carol)
+        buttons = self.telegram.call.call_args.kwargs["reply_markup"]["inline_keyboard"]
+        self.assertIn(f"{self.bob} ✅", [row[0]["text"] for row in buttons])
         nomination = Nomination.objects.get()
         self.assertEqual((nomination.author, nomination.recipient, nomination.text), (
             self.alice, self.bob, "За доброту",
         ))
 
         self.message(12, "bob", "/start")
+        self.click(12, f"edit-recipient:{self.alice.pk}")
         self.message(12, "bob", "За помощь")
         self.message(13, "carol", "/start")
+        self.click(13, f"edit-recipient:{self.alice.pk}")
         self.message(13, "carol", "За юмор")
 
         listing = reverse("admin:nominations_ballot_changelist")
@@ -139,6 +141,7 @@ class BotFlowTests(TestCase):
     @patch("nominations.bot.sleep")
     def test_superuser_can_reset_and_launch_new_vote(self, sleep_mock: Mock) -> None:
         self.message(11, "alice", "/start")
+        self.click(11, f"edit-recipient:{self.bob.pk}")
         self.message(11, "alice", "За доброту")
         nomination = Nomination.objects.get()
         launch = reverse("admin:nominations_ballot_launch")
@@ -187,6 +190,7 @@ class BotFlowTests(TestCase):
 
     def test_edit_nomination(self) -> None:
         self.message(11, "alice", "/start")
+        self.click(11, f"edit-recipient:{self.bob.pk}")
         self.message(11, "alice", "За доброту")
         entry = Nomination.objects.get(author=self.alice)
         other = Nomination.objects.create(author=self.bob, recipient=self.alice, text="За помощь")
@@ -225,7 +229,8 @@ class BotFlowTests(TestCase):
         self.assertEqual(Nomination.objects.count(), 2)
 
         self.message(11, "alice", "/start")
-        self.assertIn("Вера", self.telegram.call.call_args.kwargs["text"])
+        buttons = self.telegram.call.call_args.kwargs["reply_markup"]["inline_keyboard"]
+        self.assertIn(f"{self.carol} ❌", [row[0]["text"] for row in buttons])
         self.message(11, "alice", "/edit")
         self.click(11, f"edit:{entry.pk}")
         self.client.post(reverse("admin:nominations_ballot_launch"))
@@ -236,10 +241,16 @@ class BotFlowTests(TestCase):
         entry.refresh_from_db()
         self.assertEqual(entry.text, "За поддержку")
 
-    def test_add_skipped_nomination_from_edit(self) -> None:
+    def test_start_lists_previously_skipped_recipient_after_nomination_deletion(self) -> None:
+        Skip.objects.create(author=self.alice, recipient=self.bob)
+        nomination = Nomination.objects.create(author=self.alice, recipient=self.bob, text="Удалённая номинация")
+        delete = reverse("admin:nominations_nomination_delete", args=[nomination.pk])
+        self.client.post(delete, {"post": "yes"})
+        self.assertFalse(Nomination.objects.filter(pk=nomination.pk).exists())
+
         self.message(11, "alice", "/start")
-        self.click(11, f"skip:{self.bob.pk}")
-        self.message(11, "alice", "/edit")
+        buttons = self.telegram.call.call_args.kwargs["reply_markup"]["inline_keyboard"]
+        self.assertIn(f"{self.bob} ❌", [row[0]["text"] for row in buttons])
 
         self.click(11, f"edit-recipient:{self.alice.pk}")
         self.assertIn("недоступен", self.telegram.call.call_args.kwargs["text"])
@@ -262,6 +273,7 @@ class BotFlowTests(TestCase):
     @patch("nominations.bot.sleep")
     def test_ambiguous_delivery_is_not_retried(self, sleep_mock: Mock) -> None:
         self.message(11, "alice", "/start")
+        self.click(11, f"edit-recipient:{self.bob.pk}")
         self.message(11, "alice", "За доброту")
         self.message(13, "carol", "/start")
         launch_voting()
@@ -275,6 +287,7 @@ class BotFlowTests(TestCase):
     @patch("nominations.bot.sleep")
     def test_definite_rate_limit_requeues_delivery(self, sleep_mock: Mock) -> None:
         self.message(11, "alice", "/start")
+        self.click(11, f"edit-recipient:{self.bob.pk}")
         self.message(11, "alice", "За доброту")
         launch_voting()
         self.telegram.call.side_effect = TelegramError(429, retry_after=10)

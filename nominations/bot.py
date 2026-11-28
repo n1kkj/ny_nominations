@@ -4,7 +4,7 @@ from time import monotonic, sleep
 from django.db import transaction
 from django.db.models import Exists, OuterRef
 
-from .models import Delivery, Nomination, Participant, ProcessedUpdate, Skip, Vote, VotingLaunch
+from .models import Delivery, Nomination, Participant, ProcessedUpdate, Vote, VotingLaunch
 from .telegram import TelegramClient, TelegramError, TelegramUnavailable
 from .voting import MAX_OPTION_LENGTH, option_length
 
@@ -82,17 +82,9 @@ class Bot:
             return "Голосование уже началось. Добавление и редактирование номинаций закрыто.", None
 
         data = (callback.get("data") or "") if callback else ""
-        if command == "/edit":
+        if command in ("/start", "/edit"):
             self.set_nomination_state(participant)
-            recipients = Participant.objects.exclude(pk=participant.pk).order_by("name", "pk")
-            nominated = set(participant.written.exclude(text="").values_list("recipient_id", flat=True))
-            buttons = [[{
-                "text": f"{recipient} {'✅' if recipient.pk in nominated else '❌'}",
-                "callback_data": f"edit-recipient:{recipient.pk}",
-            }] for recipient in recipients]
-            if not buttons:
-                return "Других участников пока нет.", None
-            return "Выберите участника, чтобы добавить или изменить номинацию.", {"inline_keyboard": buttons}
+            return self.recipient_list(participant)
 
         if data.startswith(("edit-recipient:", "edit:")):
             action, _, raw_id = data.partition(":")
@@ -137,62 +129,37 @@ class Bot:
                 return "Номинация оставлена как есть.", None
             return "", None
 
-        if command == "/start":
-            self.set_nomination_state(participant, collecting=True)
-        elif command or not (participant.collecting or participant.editing_recipient_id):
-            if text:
-                return (
-                    "Отправьте /start, чтобы предложить номинации другим участникам, "
-                    "или /edit, чтобы выбрать участника и добавить или изменить номинацию.",
-                    None,
-                )
+        if callback or not text:
             return "", None
-        elif not callback:
-            if not text:
-                return "", None
-            if option_length(text) > MAX_OPTION_LENGTH or "\n" in text or "\r" in text:
-                return "Напишите номинацию в одну строку длиной до 100 символов.", None
-            if participant.editing_recipient_id:
-                recipient_id = participant.editing_recipient_id
-                _, created = participant.written.update_or_create(
-                    recipient_id=recipient_id, defaults={"text": text},
-                )
-                participant.skips.filter(recipient_id=recipient_id).delete()
-                self.set_nomination_state(participant)
-                return ("Номинация добавлена." if created else "Номинация обновлена."), None
+        if command or not participant.editing_recipient_id:
+            return "Отправьте /start или /edit и выберите участника из списка номинаций.", None
+        if option_length(text) > MAX_OPTION_LENGTH or "\n" in text or "\r" in text:
+            return "Напишите номинацию в одну строку длиной до 100 символов.", None
 
-        if not participant.collecting:
-            return "", None
-        remaining = Participant.objects.exclude(pk=participant.pk).exclude(
-            pk__in=participant.written.values("recipient_id"),
-        ).exclude(pk__in=participant.skips.values("recipient_id")).order_by("pk")
-        recipient = remaining.first()
-        if recipient and command != "/start":
-            if callback:
-                if data != f"skip:{recipient.pk}":
-                    return "", None
-                Skip.objects.create(author=participant, recipient=recipient)
-            else:
-                Nomination.objects.create(author=participant, recipient=recipient, text=text)
-            recipient = remaining.first()
-
-        if recipient is None:
-            self.set_nomination_state(participant)
-            return "Вы просмотрели всех участников. Чтобы добавить или изменить номинацию, отправьте /edit.", None
-        return self.prompt(recipient)
-
-    def set_nomination_state(
-        self, participant: Participant, collecting: bool = False, editing: Participant | None = None,
-    ) -> None:
-        participant.collecting = collecting
-        participant.editing_recipient = editing
-        participant.save(update_fields=["collecting", "editing_recipient"])
-
-    def prompt(self, recipient: Participant) -> tuple:
-        return (
-            f"Предложите номинацию для {recipient}.",
-            {"inline_keyboard": [[{"text": "Пропустить", "callback_data": f"skip:{recipient.pk}"}]]},
+        recipient_id = participant.editing_recipient_id
+        _, created = participant.written.update_or_create(
+            recipient_id=recipient_id, defaults={"text": text},
         )
+        participant.skips.filter(recipient_id=recipient_id).delete()
+        self.set_nomination_state(participant)
+        confirmation = "Номинация добавлена." if created else "Номинация обновлена."
+        response, keyboard = self.recipient_list(participant)
+        return f"{confirmation}\n\n{response}", keyboard
+
+    def recipient_list(self, participant: Participant) -> tuple:
+        recipients = Participant.objects.exclude(pk=participant.pk).order_by("name", "pk")
+        nominated = set(participant.written.exclude(text="").values_list("recipient_id", flat=True))
+        buttons = [[{
+            "text": f"{recipient} {'✅' if recipient.pk in nominated else '❌'}",
+            "callback_data": f"edit-recipient:{recipient.pk}",
+        }] for recipient in recipients]
+        if not buttons:
+            return "Других участников пока нет.", None
+        return "Выберите участника, чтобы добавить или изменить номинацию.", {"inline_keyboard": buttons}
+
+    def set_nomination_state(self, participant: Participant, editing: Participant | None = None) -> None:
+        participant.editing_recipient = editing
+        participant.save(update_fields=["editing_recipient"])
 
     def record_vote(self, answer: dict) -> None:
         chosen = answer.get("option_ids", [])
