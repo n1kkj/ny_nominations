@@ -12,7 +12,7 @@ services:
     volumes:
       - database:/data
     ports:
-      - "127.0.0.1:${ADMIN_PORT:-8000}:8000"
+      - "127.0.0.1:${ADMIN_PORT:-8002}:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8000), timeout=3).close()"]
       interval: 5s
