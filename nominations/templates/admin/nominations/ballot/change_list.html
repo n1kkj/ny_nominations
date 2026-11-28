@@ -1,0 +1,12 @@
+{% extends "admin/change_list.html" %}
+{% block object-tools-items %}
+    {% if can_launch_voting %}
+        <li>
+            <form method="post" action="{% url 'admin:nominations_ballot_launch' %}">
+                {% csrf_token %}
+                <button type="submit">Запустить голосование</button>
+            </form>
+        </li>
+    {% endif %}
+    {{ block.super }}
+{% endblock %}

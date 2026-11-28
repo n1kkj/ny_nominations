@@ -1,0 +1,7 @@
+**
+!requirements.txt
+!manage.py
+!nominations/
+!nominations/**
+**/__pycache__/
+**/*.pyc

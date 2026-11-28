@@ -1,0 +1,45 @@
+services:
+  admin:
+    build: .
+    command: >
+      sh -c 'python manage.py migrate --noinput &&
+      exec gunicorn --bind 0.0.0.0:8000 --workers 2 nominations.wsgi:application'
+    environment:
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Задайте Django secret key}
+      DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1}
+      DJANGO_CSRF_TRUSTED_ORIGINS: ${DJANGO_CSRF_TRUSTED_ORIGINS:-}
+      DJANGO_DB_PATH: /data/db.sqlite3
+    volumes:
+      - database:/data
+    ports:
+      - "127.0.0.1:${ADMIN_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8000), timeout=3).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+    restart: unless-stopped
+
+  bot:
+    build: .
+    command: python manage.py runbot
+    depends_on:
+      admin:
+        condition: service_healthy
+    environment:
+      DJANGO_DB_PATH: /data/db.sqlite3
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?Задайте токен нового бота}
+      TELEGRAM_PROXY_URL: http://telegram-xray:10809
+    volumes:
+      - database:/data
+    networks:
+      - default
+      - telegram-proxy
+    restart: unless-stopped
+
+volumes:
+  database:
+
+networks:
+  telegram-proxy:
+    external: true

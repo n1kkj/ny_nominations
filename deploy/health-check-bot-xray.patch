@@ -1,0 +1,22 @@
+--- a/compose.xray.yaml
++++ b/compose.xray.yaml
+@@ -9,6 +9,11 @@
+     image: ghcr.io/xtls/xray-core:26.11.9
+     command: ["run", "-c", "/config.json"]
+     restart: unless-stopped
++    networks:
++      default: {}
++      telegram-proxy:
++        aliases:
++          - telegram-xray
+     volumes:
+       - type: bind
+         source: ./.xray/config.json
+@@ -16,3 +21,7 @@
+         read_only: true
+         bind:
+           create_host_path: false
++
++networks:
++  telegram-proxy:
++    external: true
