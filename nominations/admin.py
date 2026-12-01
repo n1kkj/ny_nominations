@@ -11,10 +11,37 @@ from .models import Ballot, Delivery, Nomination, Participant, Vote, VotingLaunc
 from .voting import LaunchError, launch_voting, reset_voting
 
 
+class ReceivedNominationInline(admin.TabularInline):
+    model = Nomination
+    fk_name = "recipient"
+    fields = ("author", "text", "vote_count")
+    readonly_fields = ("vote_count",)
+    extra = 0
+    verbose_name = "полученная номинация"
+    verbose_name_plural = "номинации, которые дали этому участнику"
+
+    def get_queryset(self, request: HttpRequest):
+        return super().get_queryset(request).annotate(total_votes=Count("votes"))
+
+    @admin.display(description="Голосов")
+    def vote_count(self, obj: Nomination) -> int:
+        return getattr(obj, "total_votes", 0)
+
+
+class WrittenNominationInline(admin.TabularInline):
+    model = Nomination
+    fk_name = "author"
+    fields = ("recipient", "text")
+    extra = 0
+    verbose_name = "написанная номинация"
+    verbose_name_plural = "номинации, которые этот участник дал"
+
+
 @admin.register(Participant)
 class ParticipantAdmin(admin.ModelAdmin):
     list_display = ("name", "telegram_tag", "chat_id")
     search_fields = ("name", "telegram_tag")
+    inlines = [ReceivedNominationInline, WrittenNominationInline]
 
 
 @admin.register(Nomination)
