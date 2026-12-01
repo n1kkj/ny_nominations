@@ -15,8 +15,9 @@ class ReceivedNominationInline(admin.TabularInline):
     model = Nomination
     fk_name = "recipient"
     fields = ("author", "text", "vote_count")
-    readonly_fields = ("vote_count",)
+    readonly_fields = ("author", "text", "vote_count")
     extra = 0
+    can_delete = False
     verbose_name = "полученная номинация"
     verbose_name_plural = "номинации, которые дали этому участнику"
 
@@ -27,14 +28,22 @@ class ReceivedNominationInline(admin.TabularInline):
     def vote_count(self, obj: Nomination) -> int:
         return getattr(obj, "total_votes", 0)
 
+    def has_add_permission(self, request: HttpRequest, obj: Nomination | None = None) -> bool:
+        return False
+
 
 class WrittenNominationInline(admin.TabularInline):
     model = Nomination
     fk_name = "author"
     fields = ("recipient", "text")
+    readonly_fields = ("recipient", "text")
     extra = 0
+    can_delete = False
     verbose_name = "написанная номинация"
     verbose_name_plural = "номинации, которые этот участник дал"
+
+    def has_add_permission(self, request: HttpRequest, obj: Nomination | None = None) -> bool:
+        return False
 
 
 @admin.register(Participant)
