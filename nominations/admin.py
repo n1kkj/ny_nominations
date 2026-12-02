@@ -48,9 +48,24 @@ class WrittenNominationInline(admin.TabularInline):
 
 @admin.register(Participant)
 class ParticipantAdmin(admin.ModelAdmin):
-    list_display = ("name", "telegram_tag", "chat_id")
+    list_display = ("name", "telegram_tag", "chat_id", "given_nominations", "received_nominations")
+    readonly_fields = ("given_nominations", "received_nominations")
     search_fields = ("name", "telegram_tag")
     inlines = [ReceivedNominationInline, WrittenNominationInline]
+
+    def get_queryset(self, request: HttpRequest):
+        return super().get_queryset(request).annotate(
+            given_total=Count("written", distinct=True),
+            received_total=Count("received", distinct=True),
+        )
+
+    @admin.display(description="Сколько номинаций дал", ordering="given_total")
+    def given_nominations(self, obj: Participant | None) -> int:
+        return getattr(obj, "given_total", 0)
+
+    @admin.display(description="Сколько номинаций получил", ordering="received_total")
+    def received_nominations(self, obj: Participant | None) -> int:
+        return getattr(obj, "received_total", 0)
 
 
 @admin.register(Nomination)
