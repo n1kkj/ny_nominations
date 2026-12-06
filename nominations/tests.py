@@ -1,7 +1,9 @@
 from unittest.mock import Mock, patch
 
+from django.contrib import admin
 from django.test import TestCase
 
+from .admin import BallotAdmin, NominationAdmin, NominationInline, ParticipantAdmin
 from .bot import Bot
 from .models import Ballot, Delivery, DemoVotingLaunch, Nomination, Participant, Skip, Vote, VotingLaunch
 from .telegram import TelegramClient, TelegramError, TelegramUnavailable
@@ -217,3 +219,36 @@ class TelegramClientTests(TestCase):
             connect.assert_called_with("telegram-xray", 10809, timeout=35)
             connection.set_tunnel.assert_called_with("api.telegram.org", port=443)
             self.assertEqual(connection.request.call_args.args[1], f"/bottest/{method}")
+
+
+class AdminDisplayTests(TestCase):
+    def test_admin_displays_votes_and_voters(self) -> None:
+        voter = Participant.objects.create(name="Голосующий", telegram_tag="voter")
+        recipient = Participant.objects.create(name="Получатель", telegram_tag="recipient")
+        ballot = Ballot.objects.create(recipient=recipient)
+        winning = Nomination.objects.create(
+            author=voter, recipient=recipient, text="Победившая номинация", ballot=ballot,
+        )
+        delivery = Delivery.objects.create(
+            ballot=ballot, voter=voter, status=Delivery.Status.ANSWERED,
+            option_ids=[winning.pk],
+        )
+        Vote.objects.create(delivery=delivery, nomination=winning)
+
+        participant_admin = ParticipantAdmin(Participant, admin.site)
+        voter_row = participant_admin.get_queryset(None).get(pk=voter.pk)
+        participant = participant_admin.get_queryset(None).get(pk=recipient.pk)
+        self.assertEqual(participant_admin.votes_cast(voter_row), 1)
+        self.assertEqual(participant_admin.winning_variant(participant), "Победившая номинация (1)")
+
+        nomination_admin = NominationAdmin(Nomination, admin.site)
+        nomination = nomination_admin.get_queryset(None).get(pk=winning.pk)
+        self.assertEqual(nomination_admin.vote_count(nomination), 1)
+
+        ballot_admin = BallotAdmin(Ballot, admin.site)
+        ballot_row = ballot_admin.get_queryset(None).get(pk=ballot.pk)
+        self.assertEqual(ballot_admin.nomination_count(ballot_row), 1)
+        self.assertEqual(ballot_admin.vote_count(ballot_row), 1)
+
+        inline = NominationInline(Nomination, admin.site)
+        self.assertIn(str(voter), str(inline.voters(winning)))

@@ -1,10 +1,11 @@
 from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db.models import Count
+from django.db.models import Count, OuterRef, Prefetch, Q, Subquery
 from django.http import HttpRequest, HttpResponse, HttpResponseNotAllowed
 from django.shortcuts import redirect
 from django.template.response import TemplateResponse
+from django.utils.html import format_html_join
 from django.urls import path
 
 from .models import Ballot, Delivery, DemoVotingLaunch, Nomination, Participant, Vote, VotingLaunch
@@ -48,50 +49,106 @@ class WrittenNominationInline(admin.TabularInline):
 @admin.register(Participant)
 class ParticipantAdmin(admin.ModelAdmin):
     list_display = (
-        "name", "partner", "telegram_tag", "chat_id", "given_nominations", "received_nominations",
+        "name", "partner", "telegram_tag", "chat_id", "votes_cast", "winning_variant",
     )
-    readonly_fields = ("given_nominations", "received_nominations")
     search_fields = ("name", "telegram_tag")
     inlines = [ReceivedNominationInline, WrittenNominationInline]
 
     def get_queryset(self, request: HttpRequest):
+        winning_nominations = Nomination.objects.filter(recipient=OuterRef("pk")).annotate(
+            total_votes=Count("votes", filter=Q(votes__delivery__is_demo=False)),
+        ).order_by("-total_votes", "pk")
         return super().get_queryset(request).annotate(
-            given_total=Count("written", distinct=True),
-            received_total=Count("received", distinct=True),
+            votes_cast_total=Count(
+                "delivery__vote", filter=Q(delivery__is_demo=False), distinct=True,
+            ),
+            winning_variant_text=Subquery(winning_nominations.values("text")[:1]),
+            winning_variant_votes=Subquery(winning_nominations.values("total_votes")[:1]),
         )
 
-    @admin.display(description="Сколько номинаций дал", ordering="given_total")
-    def given_nominations(self, obj: Participant | None) -> int:
-        return getattr(obj, "given_total", 0)
+    @admin.display(description="Голосов отдал", ordering="votes_cast_total")
+    def votes_cast(self, obj: Participant | None) -> int:
+        return getattr(obj, "votes_cast_total", 0)
 
-    @admin.display(description="Сколько номинаций получил", ordering="received_total")
-    def received_nominations(self, obj: Participant | None) -> int:
-        return getattr(obj, "received_total", 0)
+    @admin.display(description="Побеждающий вариант", ordering="winning_variant_text")
+    def winning_variant(self, obj: Participant | None) -> str:
+        text = getattr(obj, "winning_variant_text", None)
+        votes = getattr(obj, "winning_variant_votes", 0) or 0
+        if not text or not votes:
+            return "—"
+        return f"{text} ({votes})"
 
 
 @admin.register(Nomination)
 class NominationAdmin(admin.ModelAdmin):
-    list_display = ("recipient", "author", "text", "ballot")
+    list_display = ("recipient", "text", "author", "vote_count", "ballot")
+    list_filter = ("recipient",)
+    search_fields = ("text", "recipient__name", "author__name")
+
+    def get_queryset(self, request: HttpRequest):
+        return super().get_queryset(request).annotate(
+            total_votes=Count("votes", filter=Q(votes__delivery__is_demo=False)),
+        )
+
+    @admin.display(description="Голосов", ordering="total_votes")
+    def vote_count(self, obj: Nomination | None) -> int:
+        return getattr(obj, "total_votes", 0)
 
 
 class NominationInline(admin.TabularInline):
     model = Nomination
-    fields = ("author", "recipient", "text", "vote_count")
-    readonly_fields = ("author", "recipient", "text", "vote_count")
+    fields = ("author", "recipient", "text", "vote_count", "voters")
+    readonly_fields = ("author", "recipient", "text", "vote_count", "voters")
     extra = 0
 
     def get_queryset(self, request: HttpRequest):
-        return super().get_queryset(request).annotate(total_votes=Count("votes"))
+        return super().get_queryset(request).annotate(
+            total_votes=Count("votes", filter=Q(votes__delivery__is_demo=False)),
+        ).prefetch_related(Prefetch(
+            "votes",
+            queryset=Vote.objects.filter(delivery__is_demo=False).select_related("delivery__voter"),
+            to_attr="real_votes",
+        ))
 
     @admin.display(description="Голосов")
     def vote_count(self, obj: Nomination) -> int:
         return getattr(obj, "total_votes", 0)
+
+    @admin.display(description="Кто проголосовал")
+    def voters(self, obj: Nomination) -> str:
+        votes = getattr(obj, "real_votes", None)
+        if votes is None:
+            votes = obj.votes.filter(delivery__is_demo=False).select_related("delivery__voter")
+        names = [str(vote.delivery.voter) for vote in votes]
+        if not names:
+            return "—"
+        return format_html_join("", "<div>{}</div>", ((name,) for name in names))
 
 
 @admin.register(Ballot)
 class BallotAdmin(admin.ModelAdmin):
     change_list_template = "admin/nominations/ballot/change_list.html"
     inlines = [NominationInline]
+    list_display = ("recipient", "nomination_count", "vote_count")
+    search_fields = ("recipient__name", "recipient__telegram_tag")
+
+    def get_queryset(self, request: HttpRequest):
+        return super().get_queryset(request).annotate(
+            nomination_total=Count("nominations", distinct=True),
+            vote_total=Count(
+                "nominations__votes",
+                filter=Q(nominations__votes__delivery__is_demo=False),
+                distinct=True,
+            ),
+        )
+
+    @admin.display(description="Номинаций", ordering="nomination_total")
+    def nomination_count(self, obj: Ballot | None) -> int:
+        return getattr(obj, "nomination_total", 0)
+
+    @admin.display(description="Голосов", ordering="vote_total")
+    def vote_count(self, obj: Ballot | None) -> int:
+        return getattr(obj, "vote_total", 0)
 
     def get_urls(self) -> list:
         return [
@@ -109,6 +166,14 @@ class BallotAdmin(admin.ModelAdmin):
                 VotingLaunch.objects.filter(pk=1).exists()
                 or DemoVotingLaunch.objects.filter(pk=1).exists()
             ),
+            "admin_total_votes": Vote.objects.filter(delivery__is_demo=False).count(),
+            "admin_answered_deliveries": Delivery.objects.filter(
+                is_demo=False, status=Delivery.Status.ANSWERED,
+            ).count(),
+            "admin_pending_deliveries": Delivery.objects.filter(
+                is_demo=False,
+            ).exclude(status=Delivery.Status.ANSWERED).count(),
+            "admin_participants_count": Participant.objects.count(),
         }
         return super().changelist_view(request, extra_context=context)
 
@@ -183,9 +248,21 @@ class DeliveryForm(forms.ModelForm):
 class DeliveryAdmin(admin.ModelAdmin):
     form = DeliveryForm
     list_display = ("ballot", "voter", "status", "is_demo", "poll_id")
-    list_filter = ("status",)
+    list_filter = ("status", "is_demo", "ballot__recipient")
+    search_fields = ("voter__name", "ballot__recipient__name")
+    list_select_related = ("ballot__recipient", "voter")
 
 
 @admin.register(Vote)
 class VoteAdmin(admin.ModelAdmin):
-    list_display = ("delivery", "nomination")
+    list_display = ("voter", "recipient", "nomination", "delivery")
+    list_filter = ("nomination__recipient",)
+    search_fields = ("voter__name", "nomination__text", "nomination__recipient__name")
+
+    @admin.display(description="Кто голосовал", ordering="delivery__voter")
+    def voter(self, obj: Vote | None) -> str:
+        return str(obj.delivery.voter) if obj else "—"
+
+    @admin.display(description="За участника", ordering="nomination__recipient")
+    def recipient(self, obj: Vote | None) -> str:
+        return str(obj.nomination.recipient) if obj else "—"

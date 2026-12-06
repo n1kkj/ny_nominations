@@ -1,4 +1,26 @@
 {% extends "admin/change_list.html" %}
+{% block content %}
+    <div class="module" style="margin-bottom: 20px;">
+        <h2>Сводка голосования</h2>
+        <table>
+            <tbody>
+                <tr>
+                    <th>Реальных голосов</th>
+                    <td>{{ admin_total_votes }}</td>
+                    <th>Участников</th>
+                    <td>{{ admin_participants_count }}</td>
+                </tr>
+                <tr>
+                    <th>Завершённых голосований</th>
+                    <td>{{ admin_answered_deliveries }}</td>
+                    <th>В очереди или отправке</th>
+                    <td>{{ admin_pending_deliveries }}</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+    {{ block.super }}
+{% endblock %}
 {% block object-tools-items %}
     {% if can_launch_voting %}
         <li>
