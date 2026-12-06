@@ -7,8 +7,8 @@ from django.shortcuts import redirect
 from django.template.response import TemplateResponse
 from django.urls import path
 
-from .models import Ballot, Delivery, Nomination, Participant, Vote, VotingLaunch
-from .voting import LaunchError, launch_voting, reset_voting
+from .models import Ballot, Delivery, DemoVotingLaunch, Nomination, Participant, Vote, VotingLaunch
+from .voting import LaunchError, launch_demo_voting, launch_voting, reset_voting
 
 
 class ReceivedNominationInline(admin.TabularInline):
@@ -97,13 +97,18 @@ class BallotAdmin(admin.ModelAdmin):
         return [
             path("reset/", self.admin_site.admin_view(self.reset), name="nominations_ballot_reset"),
             path("launch/", self.admin_site.admin_view(self.launch), name="nominations_ballot_launch"),
+            path("demo/", self.admin_site.admin_view(self.demo), name="nominations_ballot_demo"),
         ] + super().get_urls()
 
     def changelist_view(self, request: HttpRequest, extra_context: dict | None = None) -> HttpResponse:
         context = {
             **(extra_context or {}),
             "can_launch_voting": self.has_change_permission(request),
-            "can_reset_voting": request.user.is_superuser and VotingLaunch.objects.filter(pk=1).exists(),
+            "can_demo_voting": self.has_change_permission(request),
+            "can_reset_voting": request.user.is_superuser and (
+                VotingLaunch.objects.filter(pk=1).exists()
+                or DemoVotingLaunch.objects.filter(pk=1).exists()
+            ),
         }
         return super().changelist_view(request, extra_context=context)
 
@@ -122,6 +127,23 @@ class BallotAdmin(admin.ModelAdmin):
                 self.message_user(request, "Голосование запущено. Бот отправит опросы по очереди.")
             else:
                 self.message_user(request, "Голосование уже запущено.", messages.INFO)
+        return redirect("admin:nominations_ballot_changelist")
+
+    def demo(self, request: HttpRequest) -> HttpResponse:
+        if not self.has_change_permission(request):
+            raise PermissionDenied
+        if request.method != "POST":
+            return HttpResponseNotAllowed(["POST"])
+
+        try:
+            created = launch_demo_voting()
+        except LaunchError as error:
+            self.message_user(request, str(error), messages.ERROR)
+        else:
+            if created:
+                self.message_user(request, "Демо-голосование запущено для Никиты и Даши.")
+            else:
+                self.message_user(request, "Демо-голосование уже запущено.", messages.INFO)
         return redirect("admin:nominations_ballot_changelist")
 
     def reset(self, request: HttpRequest) -> HttpResponse:
@@ -160,7 +182,7 @@ class DeliveryForm(forms.ModelForm):
 @admin.register(Delivery)
 class DeliveryAdmin(admin.ModelAdmin):
     form = DeliveryForm
-    list_display = ("ballot", "voter", "status", "poll_id")
+    list_display = ("ballot", "voter", "status", "is_demo", "poll_id")
     list_filter = ("status",)
 
 

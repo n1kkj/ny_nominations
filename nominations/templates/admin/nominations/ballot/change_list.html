@@ -7,6 +7,14 @@
                 <button type="submit">Запустить голосование</button>
             </form>
         </li>
+        {% if can_demo_voting %}
+            <li>
+                <form method="post" action="{% url 'admin:nominations_ballot_demo' %}">
+                    {% csrf_token %}
+                    <button type="submit">Демо голосование</button>
+                </form>
+            </li>
+        {% endif %}
     {% endif %}
     {% if can_reset_voting %}
         <li><a href="{% url 'admin:nominations_ballot_reset' %}">Сбросить голосование</a></li>

@@ -40,7 +40,7 @@ class Command(BaseCommand):
                 bot.send_pending_polls()
                 updates = client.call(
                     "getUpdates", offset=offset, timeout=5,
-                    allowed_updates=["message", "callback_query", "poll_answer"],
+                    allowed_updates=["message", "callback_query"],
                 )
                 for update in updates:
                     bot.handle_update(update)

@@ -73,6 +73,10 @@ class VotingLaunch(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
 
+class DemoVotingLaunch(models.Model):
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
 class Delivery(models.Model):
     class Status(models.TextChoices):
         QUEUED = "queued", "В очереди"
@@ -84,14 +88,20 @@ class Delivery(models.Model):
     ballot = models.ForeignKey(Ballot, on_delete=models.CASCADE)
     voter = models.ForeignKey(Participant, on_delete=models.CASCADE)
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.QUEUED)
-    poll_id = models.CharField(max_length=255, unique=True, null=True, blank=True)
+    poll_id = models.CharField("ID сообщения", max_length=255, unique=True, null=True, blank=True)
     option_ids = models.JSONField(default=list, blank=True)
+    is_demo = models.BooleanField("демо", default=False)
+    selected_nomination = models.ForeignKey(
+        Nomination, on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+    )
 
     class Meta:
         verbose_name = "доставка"
         verbose_name_plural = "доставки"
         constraints = [
-            models.UniqueConstraint(fields=["ballot", "voter"], name="one_poll_per_voter_ballot"),
+            models.UniqueConstraint(
+                fields=["ballot", "voter", "is_demo"], name="one_poll_per_voter_ballot_mode",
+            ),
         ]
 
 

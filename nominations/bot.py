@@ -23,13 +23,15 @@ class Bot:
             logger.warning("Не удалось отправить сообщение: %s", error)
 
     def handle_update(self, update: dict) -> None:
+        next_delivery = None
+        remove_markup = False
+        callback_answer = ""
         with transaction.atomic():
             _, created = ProcessedUpdate.objects.get_or_create(pk=update["update_id"])
             if not created:
                 return
 
             if "poll_answer" in update:
-                self.record_vote(update["poll_answer"])
                 return
 
             callback = update.get("callback_query")
@@ -63,10 +65,32 @@ class Bot:
             else:
                 participant = Participant.objects.filter(chat_id=chat_id).first()
 
-            response, keyboard = self.nomination_response(participant, command, text, callback)
+            data = (callback.get("data") or "") if callback else ""
+            if callback and data.startswith((
+                "vote:", "demo-vote:", "edit-vote:", "demo-edit-vote:",
+            )):
+                response, keyboard, next_delivery, remove_markup, callback_answer = self.voting_response(
+                    participant, callback,
+                )
+            else:
+                response, keyboard = self.nomination_response(participant, command, text, callback)
 
         if callback:
-            self.notify("answerCallbackQuery", callback_query_id=callback["id"])
+            if remove_markup:
+                message_id = callback.get("message", {}).get("message_id")
+                if message_id is not None:
+                    self.notify(
+                        "editMessageReplyMarkup",
+                        chat_id=chat_id,
+                        message_id=message_id,
+                        reply_markup={"inline_keyboard": []},
+                    )
+            payload = {"callback_query_id": callback["id"]}
+            if callback_answer:
+                payload["text"] = callback_answer
+            self.notify("answerCallbackQuery", **payload)
+        if next_delivery:
+            self.send_inline_poll(next_delivery)
         if response:
             payload = {"chat_id": chat_id, "text": response}
             if keyboard:
@@ -161,54 +185,113 @@ class Bot:
         participant.editing_recipient = editing
         participant.save(update_fields=["editing_recipient"])
 
-    def record_vote(self, answer: dict) -> None:
-        chosen = answer.get("option_ids", [])
-        if len(chosen) > 1 or not answer.get("user"):
-            return
+    def voting_response(self, participant: Participant | None, callback: dict) -> tuple:
+        if participant is None:
+            return "", None, None, False, ""
+
+        data = callback.get("data") or ""
+        is_demo = data.startswith("demo-")
+        edit_prefix = "demo-edit-vote:" if is_demo else "edit-vote:"
+        if data.startswith(edit_prefix):
+            parts = data.split(":")
+            if len(parts) != 2 or not parts[1].isascii() or not parts[1].isdecimal():
+                return "", None, None, False, ""
+            delivery = Delivery.objects.filter(
+                pk=int(parts[1]), voter=participant, is_demo=is_demo,
+                status=Delivery.Status.ANSWERED,
+            ).select_for_update().first()
+            if delivery is None:
+                return "", None, None, False, ""
+            delivery.status = Delivery.Status.QUEUED
+            delivery.save(update_fields=["status"])
+            next_delivery = delivery
+            return "", None, next_delivery, False, "Открыт режим редактирования голосов."
+
+        prefix = "demo-vote:" if is_demo else "vote:"
+        if not data.startswith(prefix):
+            return "", None, None, False, ""
+        parts = data.split(":")
+        if len(parts) != 3 or any(not part.isascii() or not part.isdecimal() for part in parts[1:]):
+            return "", None, None, False, ""
+
         delivery = Delivery.objects.filter(
-            poll_id=answer["poll_id"], voter__chat_id=answer["user"]["id"],
-            status__in=(Delivery.Status.SENT, Delivery.Status.ANSWERED),
-        ).first()
+            pk=int(parts[1]), voter=participant, is_demo=is_demo,
+        ).select_for_update().select_related("ballot__recipient").first()
         if delivery is None:
-            return
-        if not chosen:
-            Vote.objects.filter(delivery=delivery).delete()
-            return
-        if not 0 <= chosen[0] < len(delivery.option_ids):
-            return
-        nomination_id = delivery.option_ids[chosen[0]]
-        if Nomination.objects.filter(pk=nomination_id, ballot_id=delivery.ballot_id).exists():
-            Vote.objects.update_or_create(delivery=delivery, defaults={"nomination_id": nomination_id})
+            return "", None, None, False, ""
+        if delivery.status != Delivery.Status.SENT:
+            return "", None, None, True, "Этот голос уже принят."
+
+        nomination_id = int(parts[2])
+        if nomination_id not in delivery.option_ids:
+            return "", None, None, False, ""
+        if not Nomination.objects.filter(pk=nomination_id, ballot_id=delivery.ballot_id).exists():
+            return "", None, None, False, ""
+
+        if delivery.is_demo:
+            delivery.selected_nomination_id = nomination_id
+            delivery.save(update_fields=["selected_nomination"])
         else:
-            Vote.objects.filter(delivery=delivery).delete()
-        if delivery.status == Delivery.Status.ANSWERED:
-            return
+            Vote.objects.update_or_create(delivery=delivery, defaults={"nomination_id": nomination_id})
         delivery.status = Delivery.Status.ANSWERED
         delivery.save(update_fields=["status"])
-        if not Delivery.objects.filter(voter_id=delivery.voter_id).exclude(
-            status=Delivery.Status.ANSWERED,
-        ).exists():
-            chat_id = answer["user"]["id"]
-            transaction.on_commit(lambda: self.notify(
-                "sendMessage", chat_id=chat_id, text="Вы проголосовали за всех участников. Спасибо!",
-            ))
+
+        next_delivery = Delivery.objects.filter(
+            voter=participant, is_demo=delivery.is_demo, status=Delivery.Status.QUEUED,
+        ).order_by("pk").first()
+        if next_delivery:
+            return "", None, next_delivery, True, "Голос принят."
+
+        response, keyboard = self.voting_summary(participant, delivery.is_demo)
+        return response, keyboard, None, True, "Голос принят."
+
+    def voting_summary(self, participant: Participant, is_demo: bool) -> tuple:
+        deliveries = Delivery.objects.filter(
+            voter=participant, is_demo=is_demo,
+        ).select_related("ballot__recipient", "selected_nomination").order_by("pk")
+        votes = {
+            vote.delivery_id: vote.nomination.text
+            for vote in Vote.objects.filter(delivery__in=deliveries).select_related("nomination")
+        }
+        lines = []
+        for delivery in deliveries:
+            text = delivery.selected_nomination.text if is_demo and delivery.selected_nomination else ""
+            if not is_demo:
+                text = votes.get(delivery.pk, "")
+            if text:
+                lines.append(f"{delivery.ballot.recipient.name} — {text}")
+        title = "Демо-голосование завершено. Голоса не будут учтены." if is_demo else "Голосование завершено."
+        response = f"{title}\n\nВаши голоса:\n" + "\n".join(lines)
+        response += "\n\nВыберите участника, за которого хотите переголосовать."
+        prefix = "demo-edit-vote" if is_demo else "edit-vote"
+        buttons = []
+        for delivery in deliveries:
+            text = delivery.selected_nomination.text if is_demo and delivery.selected_nomination else ""
+            if not is_demo:
+                text = votes.get(delivery.pk, "")
+            buttons.append([{
+                "text": f"{delivery.ballot.recipient.name} — {text}",
+                "callback_data": f"{prefix}:{delivery.pk}",
+            }])
+        return response, {"inline_keyboard": buttons}
 
     def send_pending_polls(self) -> None:
-        if monotonic() < self.retry_at or not VotingLaunch.objects.filter(pk=1).exists():
+        if monotonic() < self.retry_at:
             return
 
         earlier = Delivery.objects.filter(
-            voter_id=OuterRef("voter_id"), ballot_id__lt=OuterRef("ballot_id"),
+            voter_id=OuterRef("voter_id"), is_demo=OuterRef("is_demo"),
+            ballot_id__lt=OuterRef("ballot_id"),
         ).exclude(status=Delivery.Status.ANSWERED)
         pending = Delivery.objects.filter(
             ~Exists(earlier), status=Delivery.Status.QUEUED, voter__chat_id__isnull=False,
         ).select_related("voter", "ballot__recipient").order_by("pk")
         for delivery in pending[:25]:
-            if not self.send_poll(delivery):
+            if not self.send_inline_poll(delivery):
                 break
             sleep(0.05)
 
-    def send_poll(self, delivery: Delivery) -> bool:
+    def send_inline_poll(self, delivery: Delivery) -> bool:
         options = Nomination.objects.filter(ballot_id=delivery.ballot_id).in_bulk(delivery.option_ids)
         option_ids = [pk for pk in delivery.option_ids if pk in options]
         if not option_ids:
@@ -220,15 +303,25 @@ class Bot:
             status=Delivery.Status.SENDING, option_ids=option_ids,
         ):
             return True
+        selected_id = delivery.selected_nomination_id
+        if not delivery.is_demo:
+            selected_id = Vote.objects.filter(delivery=delivery).values_list(
+                "nomination_id", flat=True,
+            ).first()
+        prefix = "demo-vote" if delivery.is_demo else "vote"
+        buttons = [[{
+            "text": f"{'✅ ' if pk == selected_id else ''}{options[pk].text}",
+            "callback_data": f"{prefix}:{delivery.pk}:{pk}",
+        }] for pk in option_ids]
+        question = f"Выберите номинацию для {delivery.ballot.recipient}"
+        if delivery.is_demo:
+            question = "ДЕМО-ГОЛОСОВАНИЕ\n\n" + question
         try:
             result = self.client.call(
-                "sendPoll",
+                "sendMessage",
                 chat_id=delivery.voter.chat_id,
-                question=f"Выберите номинацию для {delivery.ballot.recipient}",
-                options=[{"text": options[pk].text} for pk in option_ids],
-                is_anonymous=False,
-                allows_multiple_answers=False,
-                allows_revoting=True,
+                text=question,
+                reply_markup={"inline_keyboard": buttons},
             )
         except TelegramError as error:
             if error.code == 429:
@@ -239,9 +332,10 @@ class Bot:
                 Delivery.objects.filter(pk=delivery.pk).update(status=Delivery.Status.REJECTED)
             logger.warning("Не удалось отправить опрос %s: %s", delivery.pk, error)
         except TelegramUnavailable:
-            logger.warning("Telegram не подтвердил отправку опроса %s", delivery.pk)
+            logger.warning("Telegram не подтвердил отправку сообщения %s", delivery.pk)
         else:
-            Delivery.objects.filter(pk=delivery.pk).update(
-                status=Delivery.Status.SENT, poll_id=result["poll"]["id"],
-            )
+            fields = {"status": Delivery.Status.SENT}
+            if isinstance(result, dict) and result.get("message_id") is not None:
+                fields["poll_id"] = str(result["message_id"])
+            Delivery.objects.filter(pk=delivery.pk).update(**fields)
         return True
