@@ -47,7 +47,9 @@ class WrittenNominationInline(admin.TabularInline):
 
 @admin.register(Participant)
 class ParticipantAdmin(admin.ModelAdmin):
-    list_display = ("name", "telegram_tag", "chat_id", "given_nominations", "received_nominations")
+    list_display = (
+        "name", "partner", "telegram_tag", "chat_id", "given_nominations", "received_nominations",
+    )
     readonly_fields = ("given_nominations", "received_nominations")
     search_fields = ("name", "telegram_tag")
     inlines = [ReceivedNominationInline, WrittenNominationInline]

@@ -320,6 +320,25 @@ class BotFlowTests(TestCase):
         Nomination.objects.last().delete()
         self.assertTrue(launch_voting())
 
+    def test_partners_do_not_receive_each_others_ballots(self) -> None:
+        self.alice.partner = self.bob
+        self.alice.save(update_fields=["partner"])
+        self.bob.partner = self.alice
+        self.bob.save(update_fields=["partner"])
+        Nomination.objects.create(author=self.carol, recipient=self.alice, text="За доброту")
+        Nomination.objects.create(author=self.carol, recipient=self.bob, text="За помощь")
+        Nomination.objects.create(author=self.alice, recipient=self.carol, text="За юмор")
+
+        self.assertTrue(launch_voting())
+
+        deliveries = set(Delivery.objects.values_list("ballot__recipient_id", "voter_id"))
+        self.assertNotIn((self.alice.pk, self.alice.pk), deliveries)
+        self.assertNotIn((self.alice.pk, self.bob.pk), deliveries)
+        self.assertNotIn((self.bob.pk, self.alice.pk), deliveries)
+        self.assertNotIn((self.bob.pk, self.bob.pk), deliveries)
+        self.assertIn((self.carol.pk, self.alice.pk), deliveries)
+        self.assertIn((self.carol.pk, self.bob.pk), deliveries)
+
 
 class TelegramClientTests(TestCase):
     @patch("nominations.telegram.HTTPSConnection")

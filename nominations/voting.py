@@ -21,7 +21,7 @@ def launch_voting() -> bool:
             if not created:
                 return False
 
-            nominations = Nomination.objects.order_by("recipient_id", "pk")
+            nominations = Nomination.objects.select_related("recipient").order_by("recipient_id", "pk")
             options = {}
             for nomination in nominations:
                 if not 1 <= option_length(nomination.text) <= MAX_OPTION_LENGTH:
@@ -45,11 +45,14 @@ def launch_voting() -> bool:
                 ballot, _ = Ballot.objects.get_or_create(recipient_id=recipient_id)
                 option_ids = [entry.pk for entry in entries]
                 nominations.filter(pk__in=option_ids).update(ballot=ballot)
-                voters = Participant.objects.exclude(pk=recipient_id).values_list("pk", flat=True)
+                voters = Participant.objects.exclude(pk=recipient_id)
+                partner_id = entries[0].recipient.partner_id
+                if partner_id is not None:
+                    voters = voters.exclude(pk=partner_id)
                 Delivery.objects.bulk_create(
                     (
                         Delivery(ballot=ballot, voter_id=voter_id, option_ids=option_ids)
-                        for voter_id in voters
+                        for voter_id in voters.values_list("pk", flat=True)
                     ),
                     ignore_conflicts=True,
                 )
