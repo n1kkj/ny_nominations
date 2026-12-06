@@ -15,7 +15,7 @@ class ReceivedNominationInline(admin.TabularInline):
     model = Nomination
     fk_name = "recipient"
     fields = ("author", "text", "vote_count")
-    readonly_fields = ("vote_count")
+    readonly_fields = ("vote_count",)
     extra = 0
     can_delete = True
     verbose_name = "полученная номинация"
