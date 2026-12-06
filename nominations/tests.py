@@ -239,7 +239,10 @@ class AdminDisplayTests(TestCase):
         voter_row = participant_admin.get_queryset(None).get(pk=voter.pk)
         participant = participant_admin.get_queryset(None).get(pk=recipient.pk)
         self.assertEqual(participant_admin.votes_cast(voter_row), 1)
-        self.assertEqual(participant_admin.winning_variant(participant), "Победившая номинация (1)")
+        self.assertEqual(
+            participant_admin.winning_variant(participant),
+            "Победившая номинация (1) — Голосующий",
+        )
 
         nomination_admin = NominationAdmin(Nomination, admin.site)
         nomination = nomination_admin.get_queryset(None).get(pk=winning.pk)

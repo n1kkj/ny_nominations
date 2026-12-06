@@ -64,6 +64,7 @@ class ParticipantAdmin(admin.ModelAdmin):
             ),
             winning_variant_text=Subquery(winning_nominations.values("text")[:1]),
             winning_variant_votes=Subquery(winning_nominations.values("total_votes")[:1]),
+            winning_variant_author=Subquery(winning_nominations.values("author__name")[:1]),
         )
 
     @admin.display(description="Голосов отдал", ordering="votes_cast_total")
@@ -76,7 +77,8 @@ class ParticipantAdmin(admin.ModelAdmin):
         votes = getattr(obj, "winning_variant_votes", 0) or 0
         if not text or not votes:
             return "—"
-        return f"{text} ({votes})"
+        author = getattr(obj, "winning_variant_author", "")
+        return f"{text} ({votes}) — {author}"
 
 
 @admin.register(Nomination)
