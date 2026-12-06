@@ -12,6 +12,16 @@ from .models import Ballot, Delivery, DemoVotingLaunch, Nomination, Participant,
 from .voting import LaunchError, launch_demo_voting, launch_voting, reset_voting
 
 
+def format_voters(obj: Nomination) -> str:
+    votes = getattr(obj, "real_votes", None)
+    if votes is None:
+        votes = obj.votes.filter(delivery__is_demo=False).select_related("delivery__voter")
+    names = [vote.delivery.voter.name for vote in votes]
+    if not names:
+        return "—"
+    return format_html_join("", "<div>{}</div>", ((name,) for name in names))
+
+
 class ReceivedNominationInline(admin.TabularInline):
     model = Nomination
     fk_name = "recipient"
@@ -49,7 +59,7 @@ class WrittenNominationInline(admin.TabularInline):
 @admin.register(Participant)
 class ParticipantAdmin(admin.ModelAdmin):
     list_display = (
-        "name", "partner", "telegram_tag", "chat_id", "votes_cast", "winning_variant",
+        "name", "partner", "chat_id", "votes_cast", "winning_variant",
     )
     search_fields = ("name", "telegram_tag")
     inlines = [ReceivedNominationInline, WrittenNominationInline]
@@ -83,18 +93,26 @@ class ParticipantAdmin(admin.ModelAdmin):
 
 @admin.register(Nomination)
 class NominationAdmin(admin.ModelAdmin):
-    list_display = ("recipient", "text", "author", "vote_count", "ballot")
+    list_display = ("recipient", "text", "author", "vote_count", "voters")
     list_filter = ("recipient",)
     search_fields = ("text", "recipient__name", "author__name")
 
     def get_queryset(self, request: HttpRequest):
         return super().get_queryset(request).annotate(
             total_votes=Count("votes", filter=Q(votes__delivery__is_demo=False)),
-        )
+        ).prefetch_related(Prefetch(
+            "votes",
+            queryset=Vote.objects.filter(delivery__is_demo=False).select_related("delivery__voter"),
+            to_attr="real_votes",
+        ))
 
     @admin.display(description="Голосов", ordering="total_votes")
     def vote_count(self, obj: Nomination | None) -> int:
         return getattr(obj, "total_votes", 0)
+
+    @admin.display(description="Кто проголосовал")
+    def voters(self, obj: Nomination) -> str:
+        return format_voters(obj)
 
 
 class NominationInline(admin.TabularInline):
@@ -118,13 +136,7 @@ class NominationInline(admin.TabularInline):
 
     @admin.display(description="Кто проголосовал")
     def voters(self, obj: Nomination) -> str:
-        votes = getattr(obj, "real_votes", None)
-        if votes is None:
-            votes = obj.votes.filter(delivery__is_demo=False).select_related("delivery__voter")
-        names = [str(vote.delivery.voter) for vote in votes]
-        if not names:
-            return "—"
-        return format_html_join("", "<div>{}</div>", ((name,) for name in names))
+        return format_voters(obj)
 
 
 @admin.register(Ballot)
@@ -257,9 +269,21 @@ class DeliveryAdmin(admin.ModelAdmin):
 
 @admin.register(Vote)
 class VoteAdmin(admin.ModelAdmin):
-    list_display = ("voter", "recipient", "nomination", "delivery")
+    list_display = (
+        "voter", "recipient", "nomination_text", "nomination_vote_count", "nomination_author",
+    )
     list_filter = ("nomination__recipient",)
     search_fields = ("voter__name", "nomination__text", "nomination__recipient__name")
+    list_select_related = ("delivery__voter", "nomination__recipient", "nomination__author")
+
+    def get_queryset(self, request: HttpRequest):
+        return super().get_queryset(request).annotate(
+            nomination_total_votes=Count(
+                "nomination__votes",
+                filter=Q(nomination__votes__delivery__is_demo=False),
+                distinct=True,
+            ),
+        )
 
     @admin.display(description="Кто голосовал", ordering="delivery__voter")
     def voter(self, obj: Vote | None) -> str:
@@ -268,3 +292,15 @@ class VoteAdmin(admin.ModelAdmin):
     @admin.display(description="За участника", ordering="nomination__recipient")
     def recipient(self, obj: Vote | None) -> str:
         return str(obj.nomination.recipient) if obj else "—"
+
+    @admin.display(description="Вариант")
+    def nomination_text(self, obj: Vote | None) -> str:
+        return obj.nomination.text if obj else "—"
+
+    @admin.display(description="Всего голосов", ordering="nomination_total_votes")
+    def nomination_vote_count(self, obj: Vote | None) -> int:
+        return getattr(obj, "nomination_total_votes", 0)
+
+    @admin.display(description="Автор номинации", ordering="nomination__author")
+    def nomination_author(self, obj: Vote | None) -> str:
+        return str(obj.nomination.author) if obj else "—"

@@ -31,7 +31,7 @@ class Participant(models.Model):
         super().save(*args, **kwargs)
 
     def __str__(self) -> str:
-        return f"{self.name} (@{self.telegram_tag})"
+        return self.name
 
 
 class Ballot(models.Model):

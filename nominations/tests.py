@@ -3,7 +3,7 @@ from unittest.mock import Mock, patch
 from django.contrib import admin
 from django.test import TestCase
 
-from .admin import BallotAdmin, NominationAdmin, NominationInline, ParticipantAdmin
+from .admin import BallotAdmin, NominationAdmin, NominationInline, ParticipantAdmin, VoteAdmin
 from .bot import Bot
 from .models import Ballot, Delivery, DemoVotingLaunch, Nomination, Participant, Skip, Vote, VotingLaunch
 from .telegram import TelegramClient, TelegramError, TelegramUnavailable
@@ -247,6 +247,7 @@ class AdminDisplayTests(TestCase):
         nomination_admin = NominationAdmin(Nomination, admin.site)
         nomination = nomination_admin.get_queryset(None).get(pk=winning.pk)
         self.assertEqual(nomination_admin.vote_count(nomination), 1)
+        self.assertIn(voter.name, str(nomination_admin.voters(nomination)))
 
         ballot_admin = BallotAdmin(Ballot, admin.site)
         ballot_row = ballot_admin.get_queryset(None).get(pk=ballot.pk)
@@ -255,3 +256,9 @@ class AdminDisplayTests(TestCase):
 
         inline = NominationInline(Nomination, admin.site)
         self.assertIn(str(voter), str(inline.voters(winning)))
+
+        vote_admin = VoteAdmin(Vote, admin.site)
+        vote = vote_admin.get_queryset(None).get(pk=delivery.vote.pk)
+        self.assertEqual(vote_admin.nomination_text(vote), "Победившая номинация")
+        self.assertEqual(vote_admin.nomination_vote_count(vote), 1)
+        self.assertEqual(vote_admin.nomination_author(vote), voter.name)
