@@ -303,19 +303,26 @@ class Bot:
             status=Delivery.Status.SENDING, option_ids=option_ids,
         ):
             return True
-        selected_id = delivery.selected_nomination_id
-        if not delivery.is_demo:
-            selected_id = Vote.objects.filter(delivery=delivery).values_list(
-                "nomination_id", flat=True,
-            ).first()
         prefix = "demo-vote" if delivery.is_demo else "vote"
-        buttons = [[{
-            "text": f"{'✅ ' if pk == selected_id else ''}{options[pk].text}",
-            "callback_data": f"{prefix}:{delivery.pk}:{pk}",
-        }] for pk in option_ids]
         question = f"Выберите номинацию для {delivery.ballot.recipient}"
+        question += "\n\n" + "\n".join(
+            f"{index}. {options[pk].text}"
+            for index, pk in enumerate(option_ids, start=1)
+        )
         if delivery.is_demo:
             question = "ДЕМО-ГОЛОСОВАНИЕ\n\n" + question
+        buttons = []
+        row = []
+        for index, pk in enumerate(option_ids, start=1):
+            row.append({
+                "text": str(index),
+                "callback_data": f"{prefix}:{delivery.pk}:{pk}",
+            })
+            if len(row) == 5:
+                buttons.append(row)
+                row = []
+        if row:
+            buttons.append(row)
         try:
             result = self.client.call(
                 "sendMessage",

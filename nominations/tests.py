@@ -77,6 +77,12 @@ class BotFlowTests(TestCase):
         self.bot.send_pending_polls()
         first_delivery = Delivery.objects.get(voter=self.carol, ballot__recipient=self.alice)
         first_message = self.messages[-1]
+        self.assertIn("1. Первый выбор", first_message["text"])
+        self.assertIn("2. Второй выбор", first_message["text"])
+        self.assertEqual(
+            [button["text"] for row in first_message["reply_markup"]["inline_keyboard"] for button in row],
+            ["1", "2"],
+        )
         first_callback = first_message["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
         self.click(13, first_callback)
         self.assertEqual(Vote.objects.get(delivery=first_delivery).nomination, first)
@@ -96,8 +102,9 @@ class BotFlowTests(TestCase):
         self.click(13, self.messages[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"])
         edit_message = self.messages[-1]
         edit_buttons = edit_message["reply_markup"]["inline_keyboard"]
-        self.assertTrue(edit_buttons[0][0]["text"].startswith("✅ "))
-        self.click(13, edit_buttons[1][0]["callback_data"])
+        self.assertEqual(edit_buttons[0][0]["text"], "1")
+        self.assertIn("1. Первый выбор", edit_message["text"])
+        self.click(13, edit_buttons[0][1]["callback_data"])
         self.click(13, self.messages[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"])
         first_delivery.refresh_from_db()
         self.assertEqual(Vote.objects.get(delivery=first_delivery).nomination, second)
