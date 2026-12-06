@@ -77,7 +77,7 @@ class NominationAdmin(admin.ModelAdmin):
 class NominationInline(admin.TabularInline):
     model = Nomination
     fields = ("author", "recipient", "text", "vote_count")
-    readonly_fields = ("vote_count",)
+    readonly_fields = ("author", "recipient", "text", "vote_count")
     extra = 0
 
     def get_queryset(self, request: HttpRequest):
